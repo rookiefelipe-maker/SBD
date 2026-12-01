@@ -197,14 +197,18 @@
   .week-screen-subtitle{margin:-8px 0 16px; color:var(--grey); font-size:11px; letter-spacing:.5px; text-transform:uppercase;}
   .week-workouts{display:grid; gap:10px;}
   .week-workout-card{min-height:96px; padding:16px; display:flex; align-items:center; gap:14px; border:1px solid var(--line); border-radius:14px; background:var(--card);}
-  .week-workout-card.next{border-color:var(--red);}
+  .week-workout-card.today{border-color:var(--red);}
   .week-workout-info{flex:1; min-width:0;}
   .week-workout-day{color:#b0b0aa; font-size:11px; letter-spacing:.5px; text-transform:uppercase;}
   .week-workout-name{margin-top:8px; font-size:15px; font-weight:700; overflow-wrap:anywhere;}
   .week-workout-next-label{margin-top:9px; color:var(--red); font-size:11px; font-weight:700; letter-spacing:.5px;}
   .week-workout-start{width:42px; height:42px; flex:none; border:0; border-radius:50%; background:var(--charcoal); color:var(--white); font-size:16px; cursor:pointer;}
   .week-workout-card.next .week-workout-start{background:var(--red);}
+  .week-workout-card.today .week-workout-start{background:var(--red);}
   .week-workout-check{width:28px; flex:none; color:var(--green); font-size:22px; text-align:center;}
+  .week-workout-actions{display:flex; align-items:center; gap:8px; flex:none;}
+  .week-workout-edit{width:42px; height:42px; border:1px solid var(--line); border-radius:50%; background:var(--charcoal); color:var(--grey); font-size:13px; cursor:pointer;}
+  .week-workout-edit:active{border-color:var(--red); color:var(--red);}
   .routine-library-card{margin-bottom:10px;}
   .routine-block-field{margin-top:18px;}
 
@@ -461,6 +465,10 @@
     .preview-tag{font-size:9px; color:var(--gold); border:1px solid var(--gold); border-radius:4px; padding:1px 5px; text-transform:uppercase; letter-spacing:0.5px;}
     .preview-last{font-size:11px; color:var(--grey); margin-top:3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
     .preview-sets{font-size:11px; color:var(--grey); text-transform:uppercase; letter-spacing:0.5px; text-align:right; flex:none; max-width:90px;}
+    .preview-actions{display:flex; gap:5px; flex:none;}
+    .preview-action-btn{width:36px; height:36px; padding:0; border:1px solid var(--red-dim); border-radius:50%; background:var(--red-dim); color:var(--white); font-size:14px; cursor:pointer;}
+    .preview-action-btn:active{background:var(--red); border-color:var(--red); color:var(--white);}
+    .preview-action-btn:disabled{opacity:.3; cursor:default;}
     .preview-start{margin-top:0;}
 
     .warmup-screen{
@@ -2154,6 +2162,19 @@ function getBlockWeekRoutines(block, week){
     return routineWeek === null || routineWeek === week;
   });
 }
+function getRoutineScheduledDays(routine){
+  const savedDays = Array.isArray(routine.scheduledDays)
+    ? routine.scheduledDays.map(day=>
+      Number.isInteger(day) && day>=0 && day<=6 ? day : _pgDay(day)
+    ).filter(day=>day!==null)
+    : [];
+  if(savedDays.length) return [...new Set(savedDays)].sort((a,b)=>a-b);
+  const nameDays = normalizeName(routine.name || '')
+    .split(/[^a-z0-9]+/)
+    .map(day=>_pgDay(day))
+    .filter(day=>day!==null);
+  return [...new Set(nameDays)].sort((a,b)=>a-b);
+}
 function renderWeeklyDashboard(){
   const sessionsByDate = {};
   db.sessions.forEach(session=>{
@@ -2177,11 +2198,11 @@ function renderWeeklyDashboard(){
     const planned = [];
     if(currentBlock){
       planned.push(...getBlockWeekRoutines(currentBlock, getCurrentBlockWeek(currentBlock))
-        .filter(routine=>(routine.scheduledDays || []).includes(day)));
+        .filter(routine=>getRoutineScheduledDays(routine).includes(day)));
     }
     planned.push(...db.routines.filter(routine=>
       !(db.blocks || []).some(block=>block.id === routine.blockId) &&
-      (routine.scheduledDays || []).includes(day)
+      getRoutineScheduledDays(routine).includes(day)
     ));
     return planned.map(routine=>routine.name);
   };
@@ -2341,12 +2362,12 @@ function getWeekWorkouts(block, week){
   const days = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
   const routines = getBlockWeekRoutines(block, week);
   const scheduledDays = [...new Set(routines.flatMap(routine=>
-    (routine.scheduledDays || []).filter(day=>Number.isInteger(day) && day>=0 && day<=6)
+    getRoutineScheduledDays(routine)
   ))].sort((a,b)=>a-b);
   const dayNumbers = new Map(scheduledDays.map((day,index)=>[day,index+1]));
   const workouts = [];
   routines.forEach((routine, routineOrder)=>{
-    const routineDays = [...new Set((routine.scheduledDays || []).filter(day=>Number.isInteger(day) && day>=0 && day<=6))];
+    const routineDays = getRoutineScheduledDays(routine);
     if(!routineDays.length){
       workouts.push({key:`${routine.id}:unscheduled`, routine, dayIndex:null, dayNumber:scheduledDays.length+1, dayName:'Not scheduled', routineOrder});
       return;
@@ -2388,8 +2409,7 @@ function getBlockWeekSessions(block, week){
     }
     if(!(Number.isInteger(sessionWeek) && sessionWeek > 0)) return [];
     if(sessionWeek !== week) return [];
-    const routineDays = [...new Set((routine.scheduledDays || [])
-      .filter(day=>Number.isInteger(day) && day>=0 && day<=6))];
+    const routineDays = getRoutineScheduledDays(routine);
     let dayIndex = session.blockDayIndex == null ? null : Number(session.blockDayIndex);
     if(!(Number.isInteger(dayIndex) && dayIndex>=0 && dayIndex<=6)){
       if(!routineDays.length) dayIndex = null;
@@ -2511,7 +2531,13 @@ function renderWorkoutWeek(){
   const currentBlock = getCurrentTrainingBlock();
   const isCurrentWeek = currentBlock && currentBlock.id===block.id &&
     getCurrentBlockWeek(block)===selectedTrainingBlockWeek;
-  const nextWorkout = isCurrentWeek ? progress.workouts.findIndex(workout=>!workout.completed) : -1;
+  const todayDayIndex = (new Date().getDay()+6)%7;
+  const todayWorkout = isCurrentWeek
+    ? progress.workouts.findIndex(workout=>!workout.completed && workout.dayIndex===todayDayIndex)
+    : -1;
+  const nextWorkout = todayWorkout >= 0
+    ? todayWorkout
+    : (isCurrentWeek ? progress.workouts.findIndex(workout=>!workout.completed) : -1);
   document.getElementById('selectedWeekTitle').textContent = `Week ${selectedTrainingBlockWeek}`;
   document.getElementById('selectedWeekSubtitle').textContent = `Block ${blockNumber} · Week ${selectedTrainingBlockWeek}`;
   const list = document.getElementById('weekWorkoutList');
@@ -2522,8 +2548,9 @@ function renderWorkoutWeek(){
   }
   progress.workouts.forEach((workout,index)=>{
     const isNext = index===nextWorkout;
+    const isToday = isCurrentWeek && workout.dayIndex===todayDayIndex;
     const card = document.createElement('div');
-    card.className = `week-workout-card${isNext?' next':''}`;
+    card.className = `week-workout-card${isNext?' next':''}${isToday?' today':''}`;
     const dayLabel = workout.dayIndex===null
       ? 'NOT SCHEDULED'
       : `DAY ${workout.dayNumber} · ${workout.dayName.toUpperCase()}`;
@@ -2536,7 +2563,12 @@ function renderWorkoutWeek(){
         <div class="week-workout-name">${escapeHtml(workout.routine.name)}</div>
         ${isNext ? '<div class="week-workout-next-label">NEXT WORKOUT</div>' : ''}
       </div>
-      ${status}`;
+      <div class="week-workout-actions">
+        <button type="button" class="week-workout-edit" aria-label="Edit ${escapeHtml(workout.routine.name)}" title="Edit workout day" onclick="editWorkoutDay('${workout.routine.id}')">
+          <i class="fa-solid fa-pencil" aria-hidden="true"></i>
+        </button>
+        ${status}
+      </div>`;
     list.appendChild(card);
   });
 }
@@ -2563,6 +2595,15 @@ function createRoutineCard(r){
       </div>
     `;
     return div;
+}
+function editWorkoutDay(routineId){
+  const routine = (db.routines || []).find(item=>item.id===routineId);
+  if(!routine){
+    toast('Workout not found');
+    return;
+  }
+  openRoutineEditor(routineId);
+  closeWorkoutToolsMenu();
 }
 function escapeHtml(value){
   return String(value ?? '').replace(/[&<>"']/g, ch=> ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
@@ -3090,11 +3131,11 @@ function renderActiveSessionBanner(){
   wrap.innerHTML = `
     <div class="active-session-banner" onclick="resumeWorkout()">
       <div>
-        <div class="label">Workout in progress</div>
+        <div class="label">${liveSession.startedAt ? 'Workout in progress' : 'Ready to start'}</div>
         <div class="name">${escapeHtml(liveSession.routine)}</div>
         ${liveSession.blockId && getTrainingBlockNumber(liveSession.blockId) ? `<small style="display:block; margin-top:4px;">Block ${getTrainingBlockNumber(liveSession.blockId)}${liveSession.blockWeek ? ` · Week ${liveSession.blockWeek}` : ''}</small>` : ''}
       </div>
-      <div class="resume">Resume →</div>
+      <div class="resume">${liveSession.startedAt ? 'Resume' : 'Review'} →</div>
     </div>
   `;
 }
@@ -3106,6 +3147,7 @@ function startWorkout(routineId, selectedWeek=null, selectedDayIndex=null){
   const blockWeeks = block ? Math.max(1, Math.min(52, Number(block.weeks) || 1)) : 0;
   const blockWeek = block ? Math.max(1, Math.min(blockWeeks, Number(selectedWeek) || getCurrentBlockWeek(block))) : null;
   const blockDayIndex = Number.isInteger(selectedDayIndex) && selectedDayIndex>=0 && selectedDayIndex<=6 ? selectedDayIndex : null;
+  stopWorkoutClock();
   liveSession = {
     routine: r.name,
     routineId: r.id,
@@ -3113,7 +3155,7 @@ function startWorkout(routineId, selectedWeek=null, selectedDayIndex=null){
     blockName: block ? block.name : null,
     blockWeek,
     blockDayIndex,
-    startedAt: Date.now(),
+    startedAt: null,
     warmupEndedAt: null,
     focusedExerciseIndex: -1,
     exercises: norm.map(ex=> {
@@ -3146,15 +3188,17 @@ function startWorkout(routineId, selectedWeek=null, selectedDayIndex=null){
   document.getElementById('liveWorkoutTitle').textContent = r.name;
   renderLiveWorkout();
   document.getElementById('liveWorkoutOverlay').classList.add('active');
-  startWorkoutClock();
+  updateWorkoutHeader();
   resetWorkoutScrollUI();
 }
 function resumeWorkout(){
   if(!liveSession) return;
+  if(liveSession.focusedExerciseIndex===-1 && !liveSession.warmupEndedAt) liveSession.startedAt = null;
   document.getElementById('liveWorkoutTitle').textContent = liveSession.routine;
   renderLiveWorkout();
   document.getElementById('liveWorkoutOverlay').classList.add('active');
-  startWorkoutClock();
+  if(liveSession.startedAt) startWorkoutClock();
+  else updateWorkoutHeader();
   resetWorkoutScrollUI();
 }
 function minimizeWorkout(){
@@ -3186,6 +3230,7 @@ function startFreeWorkout(){
 /* Time actually spent training: wall-clock time minus the time the inactivity
    lock kept the workout paused. */
 function activeMsBetween(from, to){
+  if(!from) return 0;
   return Math.max(0, (to - from) - ((liveSession && liveSession.pausedMs) || 0));
 }
 function formatWorkoutElapsed(){
@@ -3222,6 +3267,7 @@ stats.innerHTML = `<span><span style="color:var(--red);font-weight:700;">Last:</
 function startWorkoutClock(){
   stopWorkoutClock();
   updateWorkoutHeader();
+  if(!liveSession || !liveSession.startedAt) return;
   workoutClockInterval = setInterval(()=>{ updateWorkoutHeader(); checkWorkoutIdle(); }, 1000);
   // Re-opening a workout that was left paused: ask again before continuing.
   if(liveSession && liveSession.pausedAt) showIdleOverlay();
@@ -3395,10 +3441,31 @@ function jumpToExercise(idx){
   renderLiveWorkout();
   saveActiveSession();
 }
+function movePreviewExercise(idx, direction){
+  if(!liveSession || liveSession.focusedExerciseIndex!==-1) return;
+  const nextIdx = idx + direction;
+  if(nextIdx < 0 || nextIdx >= liveSession.exercises.length) return;
+  [liveSession.exercises[idx], liveSession.exercises[nextIdx]] =
+    [liveSession.exercises[nextIdx], liveSession.exercises[idx]];
+  renderLiveWorkout();
+  saveActiveSession();
+}
+function editPreviewExercise(idx){
+  if(!liveSession || liveSession.focusedExerciseIndex!==-1) return;
+  openExercisePicker(idx);
+}
 function startFirstExercise(){
   if(!liveSession) return;
   liveSession.focusedExerciseIndex = 0;
-  if(!liveSession.warmupEndedAt){ liveSession.warmupEndedAt = Date.now(); liveSession.warmupPausedMs = liveSession.pausedMs || 0; }
+  if(!liveSession.startedAt){
+    liveSession.startedAt = Date.now();
+    liveSession.warmupEndedAt = liveSession.startedAt;
+    liveSession.warmupPausedMs = liveSession.pausedMs || 0;
+    startWorkoutClock();
+  } else if(!liveSession.warmupEndedAt){
+    liveSession.warmupEndedAt = Date.now();
+    liveSession.warmupPausedMs = liveSession.pausedMs || 0;
+  }
   saveActiveSession();
   renderLiveWorkout();
   updateWorkoutHeader();
@@ -3439,6 +3506,11 @@ function renderLiveWorkout(){
             <div class="preview-last">${lastText}</div>
           </div>
           <div class="preview-sets">${setsText}</div>
+          <div class="preview-actions">
+            <button type="button" class="preview-action-btn" aria-label="Move ${ex.name} up" title="Move up" ${i===0?'disabled':''} onclick="movePreviewExercise(${i},-1)">↑</button>
+            <button type="button" class="preview-action-btn" aria-label="Move ${ex.name} down" title="Move down" ${i===liveSession.exercises.length-1?'disabled':''} onclick="movePreviewExercise(${i},1)">↓</button>
+            <button type="button" class="preview-action-btn" aria-label="Change ${ex.name}" title="Change exercise" onclick="editPreviewExercise(${i})"><i class="fa-solid fa-pencil" aria-hidden="true"></i></button>
+          </div>
         </div>`;
     }).join('');
     body.innerHTML = `
@@ -4023,8 +4095,15 @@ function pickExercise(name){
     if(ex.supersetGroup) unlinkSuperset(pickerTargetExIdx, true);
     ex.name = name;
     ex.sets = [{w:null,r:null,isTopSet:false}];
+    ex.weight = null;
+    ex.targetReps = null;
+    ex.targetRpe = null;
+    ex.isTopSetExercise = false;
     ex.isProgressionExercise = false;
-    ex.basicTop = false; ex.backoffGenerated = false;
+    ex.basicTop = false;
+    ex.topReps = 1;
+    ex.backoffSets = 3;
+    ex.backoffGenerated = false;
   }
   closeOverlay('exercisePickerOverlay');
   renderLiveWorkout();
