@@ -2317,6 +2317,13 @@ function getTrainingBlockLabel(blockId){
   const block = (db.blocks || []).find(b=>b.id === blockId);
   return block ? (block.name || `Block ${getTrainingBlockNumber(blockId)}`) : '';
 }
+// UI only: weeks are stored as 1..N per block but shown continuously across blocks.
+function displayWeek(blockId, week){
+  const blocks = db.blocks || [];
+  const index = blocks.findIndex(b=>b.id === blockId);
+  if(index < 0) return week;
+  return week + blocks.slice(0, index).reduce((sum,b)=> sum + Math.max(1, Math.min(52, Number(b.weeks) || 1)), 0);
+}
 function getTrainingBlockNumber(blockId){
   const index = (db.blocks || []).findIndex(block=>block.id === blockId);
   return index >= 0 ? index + 1 : '';
@@ -2336,7 +2343,7 @@ function renderWorkoutView(){
   const isSubscreen = workoutView !== 'blocks';
   document.getElementById('workoutBackBtn').hidden = !isSubscreen;
   document.getElementById('workoutScreenTitle').textContent =
-    workoutView === 'week' ? `Week ${selectedTrainingBlockWeek}` : (workoutView === 'routines' ? 'Routines' : 'Workout');
+    workoutView === 'week' ? `Week ${displayWeek(selectedTrainingBlockId, selectedTrainingBlockWeek)}` : (workoutView === 'routines' ? 'Routines' : 'Workout');
   if(workoutView === 'blocks') renderBlockOverview();
   else if(workoutView === 'week') renderWorkoutWeek();
   else renderRoutineLibrary();
@@ -2529,11 +2536,11 @@ function renderBlockOverview(){
     const card = document.createElement('button');
     card.type = 'button';
     card.className = `week-card${isCurrent?' current':''}${isComplete?' completed':''}`;
-    card.setAttribute('aria-label',`Week ${week}, ${countText}${isCurrent?', current':''}`);
+    card.setAttribute('aria-label',`Week ${displayWeek(block.id, week)}, ${countText}${isCurrent?', current':''}`);
     card.onclick = ()=>openWorkoutWeek(week);
     card.innerHTML = `
       <span class="week-card-info">
-        <span class="week-card-title">Week ${week}</span>
+        <span class="week-card-title">Week ${displayWeek(block.id, week)}</span>
         <span class="week-card-count">${countText}</span>
         ${segments}
       </span>
@@ -2564,8 +2571,8 @@ function renderWorkoutWeek(){
   const nextWorkout = todayWorkout >= 0
     ? todayWorkout
     : (isCurrentWeek ? progress.workouts.findIndex(workout=>!workout.completed) : -1);
-  document.getElementById('selectedWeekTitle').textContent = `Week ${selectedTrainingBlockWeek}`;
-  document.getElementById('selectedWeekSubtitle').textContent = `${block.name || `Block ${blockNumber}`} · Week ${selectedTrainingBlockWeek}`;
+  document.getElementById('selectedWeekTitle').textContent = `Week ${displayWeek(block.id, selectedTrainingBlockWeek)}`;
+  document.getElementById('selectedWeekSubtitle').textContent = `${block.name || `Block ${blockNumber}`} · Week ${displayWeek(block.id, selectedTrainingBlockWeek)}`;
   const list = document.getElementById('weekWorkoutList');
   list.innerHTML = '';
   if(!progress.workouts.length){
@@ -3169,7 +3176,7 @@ function renderActiveSessionBanner(){
       <div>
         <div class="label">${liveSession.startedAt ? 'Workout in progress' : 'Ready to start'}</div>
         <div class="name">${escapeHtml(liveSession.routine)}</div>
-        ${liveSession.blockId && getTrainingBlockNumber(liveSession.blockId) ? `<small style="display:block; margin-top:4px;">${escapeHtml(getTrainingBlockLabel(liveSession.blockId))}${liveSession.blockWeek ? ` · Week ${liveSession.blockWeek}` : ''}</small>` : ''}
+        ${liveSession.blockId && getTrainingBlockNumber(liveSession.blockId) ? `<small style="display:block; margin-top:4px;">${escapeHtml(getTrainingBlockLabel(liveSession.blockId))}${liveSession.blockWeek ? ` · Week ${displayWeek(liveSession.blockId, liveSession.blockWeek)}` : ''}</small>` : ''}
       </div>
       <div class="resume">${liveSession.startedAt ? 'Resume' : 'Review'} →</div>
     </div>
@@ -3286,7 +3293,7 @@ function updateWorkoutHeader(){
   const blockContext = document.getElementById('workoutBlockContext');
   if(blockContext){
     blockContext.textContent = liveSession && liveSession.blockId
-      ? `${getTrainingBlockNumber(liveSession.blockId) ? getTrainingBlockLabel(liveSession.blockId) : ''}${liveSession.blockWeek ? ` · Week ${liveSession.blockWeek}` : ''}`
+      ? `${getTrainingBlockNumber(liveSession.blockId) ? getTrainingBlockLabel(liveSession.blockId) : ''}${liveSession.blockWeek ? ` · Week ${displayWeek(liveSession.blockId, liveSession.blockWeek)}` : ''}`
       : '';
     blockContext.hidden = !blockContext.textContent;
   }
@@ -4825,7 +4832,7 @@ function renderSessions(){
         <span><b>${totalSets}</b> sets</span>
         <span><b>${Math.round(vol).toLocaleString('en-US')}</b> kg vol.</span>
         <span><b>${s.durationMin}</b> min</span>
-        ${s.blockId && getTrainingBlockNumber(s.blockId) ? `<span><b>${escapeHtml(getTrainingBlockLabel(s.blockId))}</b>${s.blockWeek ? ` · Week <b>${s.blockWeek}</b>` : ''}</span>` : ''}
+        ${s.blockId && getTrainingBlockNumber(s.blockId) ? `<span><b>${escapeHtml(getTrainingBlockLabel(s.blockId))}</b>${s.blockWeek ? ` · Week <b>${displayWeek(s.blockId, s.blockWeek)}</b>` : ''}</span>` : ''}
       </div>
     `;
     list.appendChild(div);
@@ -4902,7 +4909,7 @@ function openSessionDetail(sessionId){
         <span><b>${s.exercises.length}</b> exercises</span>
         <span><b>${totalSets}</b> sets</span>
         <span><b>${Math.round(vol).toLocaleString('en-US')}</b> kg vol.</span>
-        ${s.blockId && getTrainingBlockNumber(s.blockId) ? `<span><b>${escapeHtml(getTrainingBlockLabel(s.blockId))}</b>${s.blockWeek ? ` · Week <b>${s.blockWeek}</b>` : ''}</span>` : ''}
+        ${s.blockId && getTrainingBlockNumber(s.blockId) ? `<span><b>${escapeHtml(getTrainingBlockLabel(s.blockId))}</b>${s.blockWeek ? ` · Week <b>${displayWeek(s.blockId, s.blockWeek)}</b>` : ''}</span>` : ''}
       </div>
     </div>
     ${timeBreakdownCard}
