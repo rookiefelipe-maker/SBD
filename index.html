@@ -680,8 +680,9 @@
   .confirm-actions button{margin-top:0;}
   .rir-options{display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; margin-top:16px;}
   .rir-option{width:100%; margin-top:0;}
+  .rir-option.active{background:var(--red); border-color:var(--red); color:var(--white);}
   .spotter-reps{grid-template-columns:repeat(4, minmax(0, 1fr));}
-  #setRpeModal{z-index:125; align-items:flex-end; background:rgba(0,0,0,0.3); padding:16px 16px calc(16px + env(safe-area-inset-bottom));}
+  #setRpeModal{z-index:125; align-items:center; background:rgba(0,0,0,0.3); padding:16px;}
   #setRpeModal .modal-card{max-height:56vh;}
   #rirPromptModal{z-index:130;}
   .rpe-edit{width:100%; padding:5px 2px; font-size:12px; font-weight:700; text-align:center;}
@@ -1327,16 +1328,17 @@
     <div class="modal-title" id="setRpeTitle">Set RPE</div>
     <div class="confirm-message" id="setRpeSubtitle" style="margin-bottom:0;"></div>
     <div class="rir-options" style="grid-template-columns:repeat(3, minmax(0, 1fr));">
-      <button type="button" class="btn-secondary rir-option" onclick="answerSetRpe(6)">6</button>
-      <button type="button" class="btn-secondary rir-option" onclick="answerSetRpe(6.5)">6.5</button>
-      <button type="button" class="btn-secondary rir-option" onclick="answerSetRpe(7)">7</button>
-      <button type="button" class="btn-secondary rir-option" onclick="answerSetRpe(7.5)">7.5</button>
-      <button type="button" class="btn-secondary rir-option" onclick="answerSetRpe(8)">8</button>
-      <button type="button" class="btn-secondary rir-option" onclick="answerSetRpe(8.5)">8.5</button>
-      <button type="button" class="btn-secondary rir-option" onclick="answerSetRpe(9)">9</button>
-      <button type="button" class="btn-secondary rir-option" onclick="answerSetRpe(9.5)">9.5</button>
-      <button type="button" class="btn-secondary rir-option" onclick="answerSetRpe(10)">10</button>
+      <button type="button" class="btn-secondary rir-option" data-rpe="6" onclick="selectSetRpe(6)">6</button>
+      <button type="button" class="btn-secondary rir-option" data-rpe="6.5" onclick="selectSetRpe(6.5)">6.5</button>
+      <button type="button" class="btn-secondary rir-option" data-rpe="7" onclick="selectSetRpe(7)">7</button>
+      <button type="button" class="btn-secondary rir-option" data-rpe="7.5" onclick="selectSetRpe(7.5)">7.5</button>
+      <button type="button" class="btn-secondary rir-option" data-rpe="8" onclick="selectSetRpe(8)">8</button>
+      <button type="button" class="btn-secondary rir-option" data-rpe="8.5" onclick="selectSetRpe(8.5)">8.5</button>
+      <button type="button" class="btn-secondary rir-option" data-rpe="9" onclick="selectSetRpe(9)">9</button>
+      <button type="button" class="btn-secondary rir-option" data-rpe="9.5" onclick="selectSetRpe(9.5)">9.5</button>
+      <button type="button" class="btn-secondary rir-option" data-rpe="10" onclick="selectSetRpe(10)">10</button>
     </div>
+    <button type="button" class="btn-primary" id="saveSetRpeBtn" style="width:100%; margin-top:12px;" onclick="saveSetRpe()" disabled>Save RPE</button>
     <button type="button" class="btn-secondary" style="width:100%;" onclick="answerSetRpe(null)">Undo set</button>
   </div>
 </div>
@@ -2748,7 +2750,8 @@ function normalizeRoutineExercises(r){
     if(typeof e === 'string'){
       return { name: e, sets: 1, topSet: topNames.includes(e), progression: false, topReps: 1, backoffSets: 3, targetReps: null, targetRpe: null, weight: null, setPlan:null, trackRpe:false };
     }
-    return { name: e.name, sets: e.sets || 1, topSet: !!e.topSet, progression: !!e.progression, topReps: e.topReps || 1, backoffSets: (e.backoffSets ?? 3), targetReps: e.targetReps || null, targetRpe: e.targetRpe || null, weight: e.weight || null, trackRpe: !!e.trackRpe, setPlan:Array.isArray(e.setPlan) ? e.setPlan.map(set=>({weight:set.weight, reps:set.reps})) : null };
+    const basicKey = basicKeyForExercise(e.name);
+    return { name: e.name, sets: e.sets || 1, topSet: !!e.topSet, progression: !!e.progression, topReps: e.topReps || 1, backoffSets: (e.backoffSets ?? 3), targetReps: e.targetReps || null, targetRpe: e.targetRpe || null, weight: e.weight || null, trackRpe: !!basicKey && !!e.trackRpe, setPlan:Array.isArray(e.setPlan) ? e.setPlan.map(set=>({weight:set.weight, reps:set.reps})) : null };
   });
 }
 
@@ -2856,10 +2859,12 @@ function changeDraftBackoffSets(idx, delta){
 function toggleDraftBasic(idx, key){
   const ex = routineDraftExercises[idx];
   ex.basicKey = ex.basicKey === key ? null : key;
+  if(!ex.basicKey) ex.trackRpe = false;
   renderRoutineDraftExercises();
 }
 function toggleDraftTrackRpe(idx){
   const ex = routineDraftExercises[idx];
+  if(!ex.basicKey){ toast('RPE logging is available only for basic lifts'); return; }
   ex.trackRpe = !ex.trackRpe;
   renderRoutineDraftExercises();
 }
@@ -2933,10 +2938,11 @@ function renderRoutineDraftExercises(){
           </select>
         </label>
       </div>
+      ${ex.basicKey ? `
       <div class="toggle-row" style="margin-top:6px;">
         <span class="toggle-label">Ask RPE after each set</span>
         <div class="checkbox ${ex.trackRpe?'on':''}" onclick="toggleDraftTrackRpe(${idx})">✓</div>
-      </div>
+      </div>` : ''}
       <div class="toggle-row">
         <span class="toggle-label">Top Set</span>
         <div class="checkbox ${ex.topSet?'on':''}" onclick="toggleDraftTopSet(${idx})">✓</div>
@@ -3004,7 +3010,7 @@ function saveRoutine(){
       else if(e.targetReps){ o.targetReps = e.targetReps; }
       if(e.targetRpe){ o.targetRpe = e.targetRpe; }
       if(e.weight > 0){ o.weight = e.weight; }
-      if(e.trackRpe){ o.trackRpe = true; }
+      if(e.basicKey && e.trackRpe){ o.trackRpe = true; }
       if(Array.isArray(e.setPlan)){
         if(e.setPlan.length === o.sets) o.setPlan = e.setPlan.map(set=>({weight:set.weight, reps:set.reps}));
         else clearedSetPlanCount++;
@@ -3256,7 +3262,7 @@ function startWorkout(routineId, selectedWeek=null, selectedDayIndex=null){
         weight: ex.weight || null,
         targetReps: ex.targetReps || null,
         targetRpe: ex.targetRpe || null,
-        trackRpe: !!ex.trackRpe,
+        trackRpe: !!ex.trackRpe && !!basicKeyForExercise(ex.name),
         supersetGroup:null, supersetRole:null,
         isTopSetExercise: ex.topSet,
         isProgressionExercise: !!ex.progression,
@@ -3900,18 +3906,6 @@ function topSetMissingData(exIdx, set){
 }
 async function handleSetCompleted(exIdx, doneSet){
   const ex = liveSession.exercises[exIdx];
-  // RPE exercises: rest starts right away, before any prompt. A basic Top Set
-  // that still has backoffs to generate is not the last set.
-  if(ex.trackRpe && doneSet && doneSet.done && !doneSet.isWarmup){
-    clearTimeout(pendingAutoRestTimeout);
-    clearTimeout(pendingRpeTimeout);
-    const backoffsPending = doneSet.isTopSet && ex.basicTop && ex.backoffSets > 0 && !ex.backoffGenerated;
-    if(backoffsPending || !isExerciseFinished(liveSession, ex)){
-      ensureAudioCtx();
-      startRest(restSecondsForExercise(ex.name));
-      restOwnerSet = doneSet;
-    }
-  }
   // Spotter validation: only unassisted reps count. The real number of reps
   // replaces the entered ones, so e1RM, backoffs and history all use it.
   let topSetFailed = false;
@@ -4085,10 +4079,27 @@ function advanceFocusedExercise(exIdx){
 let pendingRpeTimeout = null;
 let restOwnerSet = null; // set whose Done started the running rest
 let rpeResolve = null;
+let selectedSetRpe = null;
 function askSetRpe(subtitle){
   document.getElementById('setRpeSubtitle').textContent = subtitle;
+  selectedSetRpe = null;
+  document.querySelectorAll('#setRpeModal [data-rpe]').forEach(button=>{
+    button.classList.remove('active');
+  });
+  document.getElementById('saveSetRpeBtn').disabled = true;
   document.getElementById('setRpeModal').classList.add('active');
   return new Promise(resolve=>{ rpeResolve = resolve; });
+}
+function selectSetRpe(value){
+  selectedSetRpe = Number(value);
+  document.querySelectorAll('#setRpeModal [data-rpe]').forEach(button=>{
+    button.classList.toggle('active', Number(button.dataset.rpe) === selectedSetRpe);
+  });
+  document.getElementById('saveSetRpeBtn').disabled = false;
+}
+function saveSetRpe(){
+  if(selectedSetRpe == null) return;
+  answerSetRpe(selectedSetRpe);
 }
 function answerSetRpe(value){
   document.getElementById('setRpeModal').classList.remove('active');
@@ -4115,7 +4126,12 @@ async function logSetRpe(ex, set){
   saveActiveSession();
   const last = isExerciseFinished(session, ex);
   toast(`RPE ${value} saved${last ? ' · next exercise in 3s' : ''}`, 2800);
-  if(!last) return;
+  clearTimeout(pendingRpeTimeout);
+  if(!last){
+    ensureAudioCtx();
+    startRest(restSecondsForExercise(ex.name));
+    return;
+  }
   if(restOwnerSet === set) stopRest();
   pendingRpeTimeout = setTimeout(()=>{
     const exIdx = liveSession === session ? session.exercises.indexOf(ex) : -1;
@@ -5814,7 +5830,7 @@ function parseProgramme(data){
         o.backoffSets = Math.round(_pgNum(src.backoffSets, 0, 20) ?? 3);
       } else if(reps){ o.targetReps = Math.round(reps); }
       if(rpe) o.targetRpe = rpe;
-      if(src.trackRpe === true) o.trackRpe = true;
+      if(src.trackRpe === true && basic) o.trackRpe = true;
       const weight = _pgNum(src.weight ?? src.load ?? src.kg, 0.1, 1000);
       if(weight) o.weight = Math.round(weight*100)/100;
       if(_pgBasic(src.basic)) basics[normalizeName(exName)] = _pgBasic(src.basic);
@@ -5898,7 +5914,7 @@ function downloadProgrammeTemplate(){
     routines: [
       { name: 'Day 1 - Squat', block: 'Accumulation', days: ['Mon'], exercises: [
         { name: 'Squat', basic: 'squat', topSet: true, topReps: 3, backoffSets: 3, progression: true, weight: 120, trackRpe: true },
-        { name: 'Leg Press', sets: 3, rpe: 8, trackRpe: true, setPlan: [
+        { name: 'Leg Press', sets: 3, rpe: 8, setPlan: [
           { weight: 180, reps: 10 },
           { weight: 180, reps: 10 },
           { weight: 160, reps: 12 }
@@ -5906,7 +5922,7 @@ function downloadProgrammeTemplate(){
         'Leg Curl'
       ]},
       { name: 'Day 2 - Bench', block: 'Accumulation', days: ['Wed'], exercises: [
-        { name: 'Bench Press', basic: 'bench', topSet: true, topReps: 5, backoffSets: 3, weight: 90 },
+        { name: 'Bench Press', basic: 'bench', topSet: true, topReps: 5, backoffSets: 3, weight: 90, trackRpe: true },
         { name: 'Overhead Press', sets: 3, reps: 8, trackRpe: false }
       ]},
       { name: 'Day 1 - Competition lifts', block: 'Intensification', days: ['Mon'], exercises: [
