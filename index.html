@@ -946,7 +946,7 @@
     <div class="field" style="margin-top:16px;">
       <label>Start date (optional)</label>
       <input type="date" id="blockStartDateInput">
-      <small class="hint">Set a start date to see the current week and block progress.</small>
+      <small class="hint">Imported weekly date ranges take priority; otherwise weeks use 7-day periods from this date.</small>
     </div>
   </div>
   <div class="overlay-footer">
@@ -2183,6 +2183,47 @@ function getBlockRoutineWeek(block, routine){
   const offset = numberedWeeks.length ? Math.min(...numberedWeeks) - 1 : 0;
   return namedWeek - offset;
 }
+function dateOrdinal(dateStr){
+  if(typeof dateStr !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
+  const [year, month, day] = dateStr.split('-').map(Number);
+  const ordinal = Math.floor(Date.UTC(year, month-1, day) / 86400000);
+  const date = new Date(ordinal * 86400000);
+  return date.getUTCFullYear()===year && date.getUTCMonth()===month-1 && date.getUTCDate()===day
+    ? ordinal
+    : null;
+}
+function dateStringFromOrdinal(ordinal){
+  const date = new Date(ordinal * 86400000);
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth()+1).padStart(2,'0')}-${String(date.getUTCDate()).padStart(2,'0')}`;
+}
+function getBlockWeekForDate(block, dateStr){
+  const targetDay = dateOrdinal(dateStr);
+  if(targetDay===null) return null;
+  if(Array.isArray(block.weekRanges) && block.weekRanges.length){
+    const range = block.weekRanges.find(item=>{
+      const startDay = dateOrdinal(item.startDate);
+      const endDay = dateOrdinal(item.endDate);
+      return startDay!==null && endDay!==null && targetDay>=startDay && targetDay<=endDay;
+    });
+    return range ? range.week : null;
+  }
+  const startDay = dateOrdinal(block.startDate);
+  if(startDay===null) return null;
+  return Math.floor((targetDay-startDay)/7)+1;
+}
+function getBlockWeekDateRange(block, week){
+  if(!Number.isInteger(week) || week<1) return '';
+  const formatDate = dateStr=>new Date(`${dateStr}T00:00:00`).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'});
+  const range = Array.isArray(block.weekRanges)
+    ? block.weekRanges.find(item=>item.week===week)
+    : null;
+  if(range) return `${formatDate(range.startDate)} - ${formatDate(range.endDate)}`;
+  const startDay = dateOrdinal(block.startDate);
+  if(startDay===null) return '';
+  const startDate = dateStringFromOrdinal(startDay+(week-1)*7);
+  const endDate = dateStringFromOrdinal(startDay+week*7-1);
+  return `${formatDate(startDate)} - ${formatDate(endDate)}`;
+}
 function getBlockWeekRoutines(block, week){
   return db.routines.filter(routine=>{
     if(routine.blockId !== block.id) return false;
@@ -2438,17 +2479,25 @@ function routineForSession(session, block){
     ) || null;
   }
   const matches = db.routines.filter(routine=>
-    routine.blockId === block.id && routine.name === session.routine
+    routine.blockId === block.id &&
+    (routine.name === session.routine || routine.importName === session.routine)
   );
   return matches.length === 1 ? matches[0] : null;
 }
 function getBlockWeekSessions(block, week){
   return db.sessions.flatMap(session=>{
-    if(session.blockId !== block.id) return [];
+    const hasDateRanges = Array.isArray(block.weekRanges) && block.weekRanges.length>0;
+    const hasStartDate = dateOrdinal(block.startDate)!==null;
+    if(session.blockId && session.blockId !== block.id) return [];
+    if(!session.blockId && !hasDateRanges && !hasStartDate) return [];
     const routine = routineForSession(session, block);
     if(!routine) return [];
     let sessionWeek = Number(session.blockWeek);
-    if(!(Number.isInteger(sessionWeek) && sessionWeek > 0)){
+    if(hasDateRanges || hasStartDate){
+      sessionWeek = getBlockWeekForDate(block, session.date);
+      const blockWeeks = Math.max(1, Math.min(52, Number(block.weeks) || 1));
+      if(!(Number.isInteger(sessionWeek) && sessionWeek>=1 && sessionWeek<=blockWeeks)) return [];
+    } else if(!(Number.isInteger(sessionWeek) && sessionWeek > 0)){
       sessionWeek = getBlockRoutineWeek(block, routine);
     }
     if(!(Number.isInteger(sessionWeek) && sessionWeek > 0)) return [];
@@ -2460,10 +2509,13 @@ function getBlockWeekSessions(block, week){
       else {
         const date = session.date ? new Date(`${session.date}T00:00:00`) : null;
         if(!date || Number.isNaN(date.getTime())) return [];
-        dayIndex = (date.getDay()+6)%7;
+        const dateDayIndex = (date.getDay()+6)%7;
+        dayIndex = routineDays.includes(dateDayIndex)
+          ? dateDayIndex
+          : (routineDays.length===1 ? routineDays[0] : null);
       }
     }
-    if(routineDays.length ? !routineDays.includes(dayIndex) : dayIndex !== null) return [];
+    if(routineDays.length ? (dayIndex!==null && !routineDays.includes(dayIndex)) : dayIndex !== null) return [];
     return [{session, routine, dayIndex}];
   });
 }
@@ -2500,7 +2552,7 @@ function getBlockWeekProgress(block, week){
     const workout = workouts.find(workout=>
       !completedKeys.has(workout.key) &&
       workout.routine.id === saved.routine.id &&
-      workout.dayIndex === saved.dayIndex
+      (saved.dayIndex===null || workout.dayIndex === saved.dayIndex)
     );
     if(workout) completedKeys.add(workout.key);
   });
@@ -2537,6 +2589,13 @@ function getBlockWeekProgress(block, week){
 }
 function getCurrentBlockWeek(block){
   const weeks = Math.max(1, Math.min(52, Number(block.weeks) || 1));
+  const calendarWeek = getBlockWeekForDate(block,todayStr());
+  if(calendarWeek!==null) return Math.max(1,Math.min(weeks,calendarWeek));
+  if(Array.isArray(block.weekRanges) && block.weekRanges.length){
+    const today = dateOrdinal(todayStr());
+    const nextWeek = block.weekRanges.find(range=>dateOrdinal(range.startDate)>today);
+    return nextWeek ? nextWeek.week : block.weekRanges[block.weekRanges.length-1].week;
+  }
   let lastWeekWithWorkouts = 0;
   for(let week=1; week<=weeks; week++){
     const progress = getBlockWeekProgress(block, week);
@@ -2554,7 +2613,13 @@ function isTrainingBlockComplete(block){
   return scheduledWeeks.length>0 && scheduledWeeks.every(week=>week.isComplete);
 }
 function getCurrentTrainingBlock(){
-  return (db.blocks || []).find(block=>!isTrainingBlockComplete(block)) || null;
+  const incompleteBlocks = (db.blocks || []).filter(block=>!isTrainingBlockComplete(block));
+  const currentDate = todayStr();
+  return incompleteBlocks.find(block=>{
+    const week = getBlockWeekForDate(block,currentDate);
+    const weeks = Math.max(1, Math.min(52, Number(block.weeks) || 1));
+    return week!==null && week>=1 && week<=weeks;
+  }) || incompleteBlocks[0] || null;
 }
 function renderBlockOverview(){
   const tabs = document.getElementById('blockTabs');
@@ -2587,6 +2652,7 @@ function renderBlockOverview(){
     const progress = getBlockWeekProgress(block,week);
     const isCurrent = currentBlock && block.id===currentBlock.id && week===getCurrentBlockWeek(currentBlock);
     const isComplete = progress.isComplete;
+    const dateRange = getBlockWeekDateRange(block,week);
     const countText = progress.total===0
       ? 'No workouts scheduled'
       : progress.totalUnscheduled
@@ -2608,7 +2674,7 @@ function renderBlockOverview(){
     card.innerHTML = `
       <span class="week-card-info">
         <span class="week-card-title">Week ${displayWeek(block.id, week)}</span>
-        <span class="week-card-count">${countText}</span>
+        <span class="week-card-count">${dateRange ? `${dateRange} · ` : ''}${countText}</span>
         ${segments}
       </span>
       ${status}`;
@@ -2639,7 +2705,8 @@ function renderWorkoutWeek(){
     ? todayWorkout
     : (isCurrentWeek ? progress.workouts.findIndex(workout=>!workout.completed) : -1);
   document.getElementById('selectedWeekTitle').textContent = `Week ${displayWeek(block.id, selectedTrainingBlockWeek)}`;
-  document.getElementById('selectedWeekSubtitle').textContent = `${block.name || `Block ${blockNumber}`} · Week ${displayWeek(block.id, selectedTrainingBlockWeek)}`;
+  const dateRange = getBlockWeekDateRange(block,selectedTrainingBlockWeek);
+  document.getElementById('selectedWeekSubtitle').textContent = `${block.name || `Block ${blockNumber}`} · Week ${displayWeek(block.id, selectedTrainingBlockWeek)}${dateRange ? ` · ${dateRange}` : ''}`;
   const list = document.getElementById('weekWorkoutList');
   list.innerHTML = '';
   if(!progress.workouts.length){
@@ -2733,6 +2800,35 @@ function saveTrainingBlock(){
   if(editingBlockId){
     const existing = db.blocks.find(b=>b.id === editingBlockId);
     if(!existing) return;
+    if(Array.isArray(existing.weekRanges)){
+      const oldStart = dateOrdinal(existing.weekRanges[0]?.startDate);
+      const newStart = dateOrdinal(startDate);
+      const shift = oldStart!==null && newStart!==null ? newStart-oldStart : 0;
+      const anchorDay = newStart ?? oldStart ?? dateOrdinal(todayStr());
+      const adjustedRanges = existing.weekRanges.map((range,index)=>{
+        const rangeStart = dateOrdinal(range.startDate);
+        const rangeEnd = dateOrdinal(range.endDate);
+        return {
+          ...range,
+          week:index+1,
+          startDate:rangeStart===null ? range.startDate : dateStringFromOrdinal(rangeStart+shift),
+          endDate:rangeEnd===null ? range.endDate : dateStringFromOrdinal(rangeEnd+shift)
+        };
+      }).slice(0,weeks);
+      while(adjustedRanges.length<weeks){
+        const previousEnd = dateOrdinal(adjustedRanges[adjustedRanges.length-1]?.endDate);
+        const nextStart = previousEnd===null
+          ? anchorDay+(adjustedRanges.length*7)
+          : previousEnd+1;
+        const week = adjustedRanges.length+1;
+        adjustedRanges.push({
+          week,
+          startDate:dateStringFromOrdinal(nextStart),
+          endDate:dateStringFromOrdinal(nextStart+6)
+        });
+      }
+      block.weekRanges = adjustedRanges;
+    }
     Object.assign(existing, block);
   } else {
     const newBlock = { id:uid('b'), ...block };
@@ -5740,7 +5836,9 @@ async function restoreBackup(){
 /* Accepted shapes (all map onto db.blocks/db.routines):
    { "programme":"name", "blocks":[ {...block}, ... ], "routines":[ {...routine}, ... ] }
    [ {...routine}, ... ]            or a single {...routine}
-   block    = { "name":"Accumulation", "focus":"Volume", "weeks":4, "startDate":"YYYY-MM-DD" }
+   block    = { "name":"Accumulation", "focus":"Volume", "weeks":2,
+                "weekRanges":[{"week":1,"startDate":"YYYY-MM-DD","endDate":"YYYY-MM-DD"},
+                              {"week":2,"startDate":"YYYY-MM-DD","endDate":"YYYY-MM-DD"}] }
    routine  = { "name":"Push", "block":"Accumulation", "week":2, "days":["Mon","Thu"] | [0,3], "exercises":[ ex, ... ] }
    ex       = "Bench Press"  or
               { "name":"Bench Press", "sets":4, "reps":8, "rpe":8,
@@ -5772,20 +5870,63 @@ function _pgDate(v){
   const date = new Date(`${v}T00:00:00`);
   return !Number.isNaN(date.getTime()) && localDateStr(date) === v ? v : '';
 }
+function _pgWeekRanges(value, weeks, blockName){
+  if(value===undefined) return null;
+  if(!Number.isInteger(weeks) || weeks<1 || weeks>52){
+    throw new Error(`Block "${blockName}" duration must be from 1 to 52 weeks`);
+  }
+  if(!Array.isArray(value) || value.length!==weeks){
+    throw new Error(`Block "${blockName}" must define one date range for each of its ${weeks} weeks`);
+  }
+  const ranges = value.map((range,index)=>{
+    const week = range && range.week == null ? index+1 : Number(range && range.week);
+    const startDate = range && _pgDate(range.startDate);
+    const endDate = range && _pgDate(range.endDate);
+    const startDay = dateOrdinal(startDate);
+    const endDay = dateOrdinal(endDate);
+    if(!Number.isInteger(week) || week<1 || week>weeks || !startDate || !endDate || startDay===null || endDay===null){
+      throw new Error(`Block "${blockName}" week ${index+1} needs a valid week number, startDate, and endDate`);
+    }
+    if(endDay<startDay) throw new Error(`Block "${blockName}" week ${week} ends before it starts`);
+    return {week, startDate, endDate};
+  }).sort((a,b)=>a.week-b.week);
+  for(let week=1; week<=weeks; week++){
+    if(ranges[week-1].week!==week) throw new Error(`Block "${blockName}" is missing a date range for week ${week}`);
+    if(week>1 && dateOrdinal(ranges[week-1].startDate)<=dateOrdinal(ranges[week-2].endDate)){
+      throw new Error(`Block "${blockName}" week ranges must not overlap`);
+    }
+  }
+  return ranges;
+}
 function parseProgramme(data){
   const blockDefs = [];
   const blockNames = new Set();
-  const addBlock = (name, source={})=>{
+  const addBlock = (name, source={}, isDeclared=false)=>{
     const cleanName = typeof name === 'string' ? name.trim() : '';
     if(!cleanName) return '';
     const key = normalizeName(cleanName);
     if(!blockNames.has(key)){
-      const weeks = _pgNum(source.weeks, 1, 52);
+      const requestedWeeks = _pgNum(source.weeks, 1, 52);
+      const weeks = requestedWeeks
+        ? Math.round(requestedWeeks)
+        : (Array.isArray(source.weekRanges) ? source.weekRanges.length : 4);
+      const weekRanges = _pgWeekRanges(source.weekRanges,weeks,cleanName);
+      const startDate = source.startDate == null || source.startDate === '' ? '' : _pgDate(source.startDate);
+      if(source.startDate != null && source.startDate !== '' && !startDate){
+        throw new Error(`Block "${cleanName}" has an invalid startDate`);
+      }
+      if(weekRanges && startDate && startDate!==weekRanges[0].startDate){
+        throw new Error(`Block "${cleanName}" startDate must match week 1 startDate`);
+      }
       blockDefs.push({
         name:cleanName,
         focus:typeof source.focus === 'string' ? source.focus.trim() : '',
-        weeks:weeks ? Math.round(weeks) : 4,
-        startDate:_pgDate(source.startDate)
+        weeks,
+        startDate:weekRanges ? weekRanges[0].startDate : startDate,
+        weekRanges,
+        weekRangesProvided:source.weekRanges!==undefined,
+        startDateProvided:source.startDate!==undefined,
+        isDeclared
       });
       blockNames.add(key);
     }
@@ -5793,8 +5934,8 @@ function parseProgramme(data){
   };
   const declaredBlocks = data && !Array.isArray(data) && Array.isArray(data.blocks) ? data.blocks : [];
   declaredBlocks.forEach(block=>{
-    if(typeof block === 'string') addBlock(block);
-    else if(block && typeof block.name === 'string') addBlock(block.name, block);
+    if(typeof block === 'string') addBlock(block,{},true);
+    else if(block && typeof block.name === 'string') addBlock(block.name, block, true);
   });
   let routinesRaw;
   if(Array.isArray(data)) routinesRaw = data;
@@ -5901,42 +6042,100 @@ async function handleProgrammeFile(input){
   const { routines, blocks, basics } = parsed;
   const exCount = routines.reduce((n,r)=> n + r.exercises.length, 0);
   const summary = routines.map(r=> `${r.name}${r.blockName ? ` · ${r.blockName}` : ''} (${r.exercises.length})`).join(', ');
-  const ok = await appConfirm(`${blocks.length} block${blocks.length===1?'':'s'}, ${routines.length} routine${routines.length>1?'s':''}, ${exCount} exercises: ${summary}`, { title:'Import programme', confirmText:'Import', danger:false });
+  const ok = await appConfirm(`${blocks.length} block${blocks.length===1?'':'s'}, ${routines.length} routine${routines.length>1?'s':''}, ${exCount} exercises: ${summary}. Matching blocks and routines will be updated without replacing workout history.`, { title:'Import or update programme', confirmText:'Import/update', danger:false });
   if(!ok) return;
   const blockIdsByName = new Map();
   blocks.forEach(block=>{
-    let finalName = block.name, n = 2;
-    while(db.blocks.some(existing=>normalizeName(existing.name) === normalizeName(finalName))) finalName = `${block.name} (${n++})`;
+    let existing = db.blocks.find(item=>normalizeName(item.name)===normalizeName(block.name));
+    if(existing){
+      if(block.isDeclared){
+        const oldWeeks = existing.weeks;
+        existing.name = block.name;
+        existing.focus = block.focus;
+        existing.weeks = block.weeks;
+        if(block.weekRangesProvided){
+          existing.startDate = block.startDate;
+          if(block.weekRanges) existing.weekRanges = block.weekRanges;
+          else delete existing.weekRanges;
+        } else if(block.startDateProvided){
+          existing.startDate = block.startDate;
+          delete existing.weekRanges;
+        } else if(oldWeeks!==block.weeks){
+          delete existing.weekRanges;
+        }
+      }
+      blockIdsByName.set(normalizeName(block.name), existing.id);
+      return;
+    }
     const id = uid('b');
-    db.blocks.push({ id, name:finalName, focus:block.focus, weeks:block.weeks, startDate:block.startDate });
+    const newBlock = { id, name:block.name, focus:block.focus, weeks:block.weeks, startDate:block.startDate };
+    if(block.weekRanges) newBlock.weekRanges = block.weekRanges;
+    db.blocks.push(newBlock);
     blockIdsByName.set(normalizeName(block.name), id);
+  });
+  routines.forEach(r=>{
+    const blockId = r.blockName ? blockIdsByName.get(normalizeName(r.blockName)) : null;
+    const sameRoutineName = item=>
+      (normalizeName(item.name)===normalizeName(r.name) ||
+       normalizeName(item.importName || '')===normalizeName(r.name));
+    let existing = db.routines.find(item=>
+      sameRoutineName(item) && (blockId ? item.blockId===blockId : !item.blockId)
+    );
+    if(!existing && blockId){
+      const unassignedMatches = db.routines.filter(item=>sameRoutineName(item) && !item.blockId);
+      if(unassignedMatches.length===1) existing = unassignedMatches[0];
+    }
+    let finalName = existing ? existing.name : r.name;
+    if(!existing){
+      let suffix = 2;
+      while(db.routines.some(item=>normalizeName(item.name)===normalizeName(finalName))){
+        finalName = `${r.name} (${suffix++})`;
+      }
+    }
+    r.exercises.forEach(e=>{ if(!db.exerciseCatalog.includes(e.name)) db.exerciseCatalog.push(e.name); });
+    const routine = {
+      id:existing ? existing.id : uid('r'),
+      name:finalName,
+      importName:r.name,
+      exercises:r.exercises,
+      scheduledDays:r.scheduledDays
+    };
+    if(r.week !== undefined) routine.week = r.week;
+    if(blockId) routine.blockId = blockId;
+    if(existing){
+      if(r.week===undefined) delete existing.week;
+      if(!blockId) delete existing.blockId;
+      Object.assign(existing,routine);
+    } else {
+      db.routines.push(routine);
+    }
   });
   if(blocks.length){
     selectedTrainingBlockId = blockIdsByName.get(normalizeName(blocks[0].name)) || null;
-    selectedTrainingBlockWeek = 1;
+    const selectedBlock = db.blocks.find(block=>block.id===selectedTrainingBlockId);
+    selectedTrainingBlockWeek = selectedBlock ? getCurrentBlockWeek(selectedBlock) : 1;
     workoutView = 'blocks';
   }
-  routines.forEach(r=>{
-    // Never overwrite: a name clash gets a numeric suffix.
-    let finalName = r.name, n = 2;
-    while(db.routines.some(x=> x.name.toLowerCase() === finalName.toLowerCase())) finalName = `${r.name} (${n++})`;
-    r.exercises.forEach(e=>{ if(!db.exerciseCatalog.includes(e.name)) db.exerciseCatalog.push(e.name); });
-    const routine = { id: uid('r'), name: finalName, exercises: r.exercises, scheduledDays: r.scheduledDays };
-    if(r.week !== undefined) routine.week = r.week;
-    const blockId = r.blockName ? blockIdsByName.get(normalizeName(r.blockName)) : null;
-    if(blockId) routine.blockId = blockId;
-    db.routines.push(routine);
-  });
   Object.keys(basics).forEach(k=>{ db.basicAssignments[k] = basics[k]; });
   saveDB();
   renderAll();
-  toast(`Imported ${routines.length} routine${routines.length>1?'s':''}`);
+  toast(`Imported or updated ${routines.length} routine${routines.length>1?'s':''}`);
 }
 function downloadProgrammeTemplate(){
+  const accumulationStart = todayStr();
+  const intensificationStart = dateStringFromOrdinal(dateOrdinal(accumulationStart)+4*7);
+  const weekRangesFrom = (startDate,weeks)=>{
+    const startDay = dateOrdinal(startDate);
+    return Array.from({length:weeks},(_,index)=>({
+      week:index+1,
+      startDate:dateStringFromOrdinal(startDay+index*7),
+      endDate:dateStringFromOrdinal(startDay+index*7+6)
+    }));
+  };
   const tpl = {
     blocks: [
-      { name: 'Accumulation', focus: 'Volume and technique', weeks: 4 },
-      { name: 'Intensification', focus: 'Heavier competition lifts', weeks: 3 }
+      { name: 'Accumulation', focus: 'Volume and technique', weeks: 4, weekRanges:weekRangesFrom(accumulationStart,4) },
+      { name: 'Intensification', focus: 'Heavier competition lifts', weeks: 3, weekRanges:weekRangesFrom(intensificationStart,3) }
     ],
     routines: [
       { name: 'Day 1 - Squat', block: 'Accumulation', days: ['Mon'], exercises: [
